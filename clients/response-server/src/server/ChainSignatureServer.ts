@@ -1,20 +1,12 @@
-import * as anchor from '@coral-xyz/anchor';
-import { Program } from '@coral-xyz/anchor';
-import { Connection } from '@solana/web3.js';
-import BN from 'bn.js';
-import * as bitcoin from 'bitcoinjs-lib'; 
+import * as bitcoin from 'bitcoinjs-lib';
 import type {
   SignBidirectionalEvent,
-  SignatureRequestedEvent,
   PendingTransaction,
   TransactionOutput,
   ServerConfig,
-  CpiEventData,
   SignatureResponse,
 } from '../types';
-import { isSignBidirectionalEvent, isSignatureRequestedEvent } from '../types';
 import { serverConfigSchema } from '../types';
-import ChainSignaturesIDL from '../../idl/chain_signatures.json';
 import { CryptoUtils } from '../modules/CryptoUtils';
 import { CONFIG } from '../config/Config';
 import { RequestIdGenerator } from '../modules/RequestIdGenerator';
@@ -30,7 +22,6 @@ import {
   getNamespaceFromCaip2,
   SerializationFormat,
 } from '../modules/ChainUtils';
-import { CpiEventParser } from '../events/CpiEventParser';
 import { handleBitcoinBidirectional } from '../modules/bitcoin/BidirectionalHandler';
 import { handleEthereumBidirectional } from '../modules/ethereum/BidirectionalHandler';
 import { BidirectionalHandlerContext } from '../modules/shared/BidirectionalContext';
@@ -50,18 +41,13 @@ const getNetwork = (config: ServerConfig) => {
 };
 
 export class ChainSignatureServer {
-  private connection: Connection;
-  private wallet: anchor.Wallet;
-  private provider: anchor.AnchorProvider;
-  private program: Program;
   private pollCounter = 0;
-  private cpiSubscriptionId: number | null = null;
   private config: ServerConfig;
   private monitorIntervalId: NodeJS.Timeout | null = null;
   private readyPromise: Promise<void>;
   private resolveReady: (() => void) | null = null;
   private substrateMonitor: SubstrateMonitor | null = null;
-  private inProgressTransactions = new Set<string>(); // Track transactions being processed
+  private inProgressTransactions = new Set<string>();
 
   constructor(config: ServerConfig) {
     try {
@@ -83,20 +69,6 @@ export class ChainSignatureServer {
       this.resolveReady = resolve;
     });
 
-    const solanaKeypair = anchor.web3.Keypair.fromSecretKey(
-      new Uint8Array(JSON.parse(this.config.solanaPrivateKey))
-    );
-
-    this.connection = new Connection(this.config.solanaRpcUrl, 'confirmed');
-    this.wallet = new anchor.Wallet(solanaKeypair);
-    this.provider = new anchor.AnchorProvider(this.connection, this.wallet, {
-      commitment: 'confirmed',
-    });
-    anchor.setProvider(this.provider);
-
-    const idl = ChainSignaturesIDL as anchor.Idl;
-    idl.address = this.config.programId;
-    this.program = new Program(idl, this.provider);
     if (this.config.substrateWsUrl) {
       this.substrateMonitor = new SubstrateMonitor(this.config.substrateWsUrl);
     }
@@ -104,19 +76,13 @@ export class ChainSignatureServer {
 
   async start() {
     console.log('🚀 Response Server');
-    console.log(`Wallet: ${this.wallet.publicKey.toString()}`);
-    console.log(`Program: ${this.program.programId.toString()}`);
-
-    await this.ensureInitialized();
 
     if (this.substrateMonitor) {
       await this.connectToSubstrate();
     }
 
     this.startTransactionMonitor();
-    this.setupEventListeners();
 
-    // Resolve readiness so callers can await server.waitUntilReady()
     this.resolveReady?.();
   }
 
@@ -170,36 +136,6 @@ export class ChainSignatureServer {
     }
   }
 
-  private async ensureInitialized() {
-    const [programStatePda] = anchor.web3.PublicKey.findProgramAddressSync(
-      [Buffer.from('program-state')],
-      this.program.programId
-    );
-
-    try {
-      const accountInfo = await this.connection.getAccountInfo(programStatePda);
-      if (accountInfo) {
-        return;
-      }
-    } catch {}
-
-    const signatureDeposit = this.config.signatureDeposit || '10000000';
-    const chainId = this.config.chainId || 'solana:localnet';
-
-    try {
-      await this.program.methods
-        .initialize(new BN(signatureDeposit), chainId)
-        .accounts({
-          admin: this.wallet.publicKey,
-        })
-        .rpc();
-    } catch (error) {
-      throw new Error(
-        `Failed to initialize program: ${error instanceof Error ? error.message : error}`
-      );
-    }
-  }
-
   private startTransactionMonitor() {
     this.monitorIntervalId = setInterval(async () => {
       this.pollCounter++;
@@ -250,11 +186,9 @@ export class ChainSignatureServer {
 
           switch (result.status) {
             case 'pending':
-              // Just increment count, continue polling
               break;
 
             case 'success':
-              // Skip if already being processed to prevent duplicate handling
               if (this.inProgressTransactions.has(txHash)) {
                 break;
               }
@@ -271,8 +205,6 @@ export class ChainSignatureServer {
               break;
 
             case 'error':
-              // Only for reverted/replaced - send signed error
-              // Skip if already being processed to prevent duplicate handling
               if (this.inProgressTransactions.has(txHash)) {
                 break;
               }
@@ -286,7 +218,6 @@ export class ChainSignatureServer {
               break;
 
             case 'fatal_error':
-              // Just remove from map, don't send signed error
               console.error(
                 `Fatal error for transaction ${txHash}: ${result.reason}`
               );
@@ -294,24 +225,12 @@ export class ChainSignatureServer {
               break;
           }
         } catch (error) {
-          if (
-            error instanceof Error &&
-            (error.message.includes('Modulus not supported') ||
-            error.message.includes('Failed to parse SOLANA_PRIVATE_KEY') ||
-            error.message.includes('Failed to load keypair'))
-          ) {
-            console.error(
-              `Infrastructure error for ${txHash}: ${error.message}`
-            );
-            pendingTransactions.delete(txHash);
-          } else {
-            console.error(
-              `Unexpected error polling ${txHash}: ${
-                error instanceof Error ? error.message : String(error)
-              }`
-            );
-            txInfo.checkCount++;
-          }
+          console.error(
+            `Unexpected error polling ${txHash}: ${
+              error instanceof Error ? error.message : String(error)
+            }`
+          );
+          txInfo.checkCount++;
         }
       }
     }, CONFIG.POLL_INTERVAL_MS);
@@ -342,25 +261,13 @@ export class ChainSignatureServer {
     );
 
     try {
-      if (txInfo.source === 'polkadot' && this.substrateMonitor) {
+      if (this.substrateMonitor) {
         await this.substrateMonitor.sendRespondBidirectional(
           requestIdBytes,
           serializedOutput,
           signature
         );
         console.log('✅ Response sent to Substrate');
-      } else {
-        await this.program.methods
-          .respondBidirectional(
-            Array.from(requestIdBytes),
-            Buffer.from(serializedOutput),
-            signature
-          )
-          .accounts({
-            responder: this.wallet.publicKey,
-          })
-          .rpc();
-        console.log('✅ Response sent to Solana');
       }
 
       pendingTransactions.delete(txHash);
@@ -404,26 +311,13 @@ export class ChainSignatureServer {
         this.config.mpcRootKey
       );
 
-      // Check source and send to appropriate chain (same logic as handleCompletedTransaction)
-      if (txInfo.source === 'polkadot' && this.substrateMonitor) {
+      if (this.substrateMonitor) {
         await this.substrateMonitor.sendRespondBidirectional(
           requestIdBytes,
           serializedOutput,
           signature
         );
         console.log('✅ Error response sent to Substrate');
-      } else {
-        await this.program.methods
-          .respondBidirectional(
-            Array.from(requestIdBytes),
-            Buffer.from(serializedOutput),
-            signature
-          )
-          .accounts({
-            responder: this.wallet.publicKey,
-          })
-          .rpc();
-        console.log('✅ Error response sent to Solana');
       }
     } catch (error) {
       console.error(
@@ -432,151 +326,6 @@ export class ChainSignatureServer {
         }`
       );
     }
-  }
-
-  private setupEventListeners() {
-    const cpiEventHandlers = new Map<
-      string,
-      (event: CpiEventData, slot: number) => Promise<void>
-    >();
-
-    cpiEventHandlers.set(
-      'signBidirectionalEvent',
-      async (eventData: CpiEventData, _slot: number) => {
-        if (!isSignBidirectionalEvent(eventData)) {
-          console.error('Invalid event type for signBidirectionalEvent');
-          return;
-        }
-
-        console.log(`📨 SignBidirectionalEvent from ${eventData.sender.toString()}`);
-
-        try {
-          await this.handleSignBidirectional(eventData);
-        } catch (error) {
-          console.error(
-            `Error processing bidirectional: ${
-              error instanceof Error ? error.message : String(error)
-            }`
-          );
-        }
-      }
-    );
-
-    cpiEventHandlers.set(
-      'signatureRequestedEvent',
-      async (eventData: CpiEventData) => {
-        if (!isSignatureRequestedEvent(eventData)) {
-          console.error('Invalid event type for signatureRequestedEvent');
-          return;
-        }
-
-        console.log(`📝 SignatureRequestedEvent from ${eventData.sender.toString()}`);
-
-        try {
-          await this.handleSignatureRequest(eventData);
-        } catch (error) {
-          console.error(
-            `Error sending signature: ${
-              error instanceof Error ? error.message : String(error)
-            }`
-          );
-        }
-      }
-    );
-
-    this.cpiSubscriptionId = CpiEventParser.subscribeToCpiEvents(
-      this.connection,
-      this.program,
-      cpiEventHandlers
-    );
-  }
-
-  private async handleSignBidirectional(event: SignBidirectionalEvent) {
-    const namespace = getNamespaceFromCaip2(event.caip2Id);
-    console.log(
-      `🧾 SignBidirectional payload namespace=${namespace} caip2Id=${event.caip2Id} keyVersion=${event.keyVersion} path=${event.path} algo=${event.algo} dest=${event.dest} params=${event.params} sender=${event.sender.toString()}`
-    );
-    const derivedPrivateKey = await CryptoUtils.deriveSigningKey(
-      event.path,
-      event.sender.toString(),
-      this.config.mpcRootKey
-    );
-
-    if (namespace === 'bip122') {
-      await handleBitcoinBidirectional(
-        event,
-        this.getBidirectionalContext(),
-        derivedPrivateKey
-      );
-      return;
-    }
-
-    if (namespace === 'eip155') {
-      await handleEthereumBidirectional(
-        event,
-        this.getBidirectionalContext(),
-        derivedPrivateKey
-      );
-      return;
-    }
-
-    throw new Error(`Unsupported chain namespace: ${namespace}`);
-  }
-
-  private async handleSignatureRequest(event: SignatureRequestedEvent) {
-    const requestId = RequestIdGenerator.generateSignRequestId(
-      event.sender.toString(),
-      Array.from(event.payload),
-      event.path,
-      event.keyVersion,
-      0,
-      event.algo,
-      event.dest,
-      event.params
-    );
-
-    console.log(`🔑 Request ID: ${requestId}`);
-
-    const derivedPrivateKey = await CryptoUtils.deriveSigningKey(
-      event.path,
-      event.sender.toString(),
-      this.config.mpcRootKey
-    );
-
-    const signature = await CryptoUtils.signMessage(
-      event.payload,
-      derivedPrivateKey
-    );
-
-    const requestIdBytes = Array.from(Buffer.from(requestId.slice(2), 'hex'));
-    const tx = await this.program.methods
-      .respond([requestIdBytes], [signature])
-      .accounts({
-        responder: this.wallet.publicKey,
-      })
-      .rpc();
-
-    console.log(`✅ Signature sent! tx=${tx}`);
-  }
-
-  private getBidirectionalContext(): BidirectionalHandlerContext {
-    return {
-      sendSignatures: async (
-        requestIds: Uint8Array[],
-        signatures: SignatureResponse[]
-      ) => {
-        const requestIdArrays = requestIds.map((id) => Array.from(id));
-        await this.program.methods
-          .respond(requestIdArrays, signatures)
-          .accounts({
-            responder: this.wallet.publicKey,
-          })
-          .rpc();
-      },
-      config: this.config,
-      pendingTransactions,
-      source: 'solana',
-    };
   }
 
   private getSubstrateBidirectionalContext(): BidirectionalHandlerContext {
@@ -626,14 +375,12 @@ export class ChainSignatureServer {
     console.log({ requestId }, '🔑 Request ID');
 
     const derivedPrivateKey = await CryptoUtils.deriveSigningKeyWithChainId(
-      path,
-      event.sender,
       this.config.mpcRootKey,
       'polkadot:2034'
     );
 
     const signature = await CryptoUtils.signMessage(
-      Array.from(event.payload), // Convert Uint8Array to number[]
+      Array.from(event.payload),
       derivedPrivateKey
     );
 
@@ -662,8 +409,6 @@ export class ChainSignatureServer {
     const namespace = getNamespaceFromCaip2(event.caip2Id);
 
     const derivedPrivateKey = await CryptoUtils.deriveSigningKeyWithChainId(
-      path,
-      event.sender,
       this.config.mpcRootKey,
       'polkadot:2034'
     );
@@ -674,7 +419,6 @@ export class ChainSignatureServer {
       `🔍 Private key (first 10 chars): ${derivedPrivateKey.slice(0, 12)}...`
     );
 
-    // Convert to SignBidirectionalEvent format
     const normalizedEvent: SignBidirectionalEvent = {
       sender: event.sender,
       serializedTransaction: event.serializedTransaction,
@@ -709,10 +453,6 @@ export class ChainSignatureServer {
     throw new Error(`Unsupported namespace: ${namespace}`);
   }
 
-  /**
-   * Await until the server has finished its startup sequence and listeners are registered.
-   * Useful in tests to avoid racing the first request against the log subscription.
-   */
   async waitUntilReady(timeoutMs = 2_000): Promise<void> {
     const timeoutPromise = new Promise<void>((_, reject) => {
       const id = setTimeout(() => {
@@ -733,10 +473,6 @@ export class ChainSignatureServer {
     if (this.monitorIntervalId !== null) {
       clearInterval(this.monitorIntervalId);
       this.monitorIntervalId = null;
-    }
-    if (this.cpiSubscriptionId !== null) {
-      await this.connection.removeOnLogsListener(this.cpiSubscriptionId);
-      this.cpiSubscriptionId = null;
     }
     if (this.substrateMonitor) {
       await this.substrateMonitor.disconnect();

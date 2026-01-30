@@ -89,8 +89,7 @@ export class EthereumTransactionProcessor {
 
       try {
         if (!this.fundingProvider) {
-          const url = `https://sepolia.infura.io/v3/${config.infuraApiKey}`;
-          this.fundingProvider = new ethers.JsonRpcProvider(url);
+          this.fundingProvider = new ethers.JsonRpcProvider(config.evmRpcUrl);
           await this.fundingProvider.getNetwork();
         }
 

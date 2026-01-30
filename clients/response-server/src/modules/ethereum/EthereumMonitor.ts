@@ -102,24 +102,17 @@ export class EthereumMonitor {
     config: ServerConfig
   ): ethers.JsonRpcProvider {
     const namespace = getNamespaceFromCaip2(caip2Id);
-    const cacheKey = `${caip2Id}-${config.isDevnet}`;
+    const cacheKey = config.evmRpcUrl;
 
     if (this.providerCache.has(cacheKey)) {
       return this.providerCache.get(cacheKey)!;
     }
 
-    let url: string;
-    switch (namespace) {
-      case 'eip155':
-        url = config.isDevnet
-          ? `https://sepolia.infura.io/v3/${config.infuraApiKey}`
-          : `https://mainnet.infura.io/v3/${config.infuraApiKey}`;
-        break;
-      default:
-        throw new Error(`Unsupported chain namespace: ${namespace}`);
+    if (namespace !== 'eip155') {
+      throw new Error(`Unsupported chain namespace: ${namespace}`);
     }
 
-    const provider = new ethers.JsonRpcProvider(url);
+    const provider = new ethers.JsonRpcProvider(config.evmRpcUrl);
     this.providerCache.set(cacheKey, provider);
     return provider;
   }

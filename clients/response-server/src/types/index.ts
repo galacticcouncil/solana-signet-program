@@ -4,40 +4,21 @@ import { z } from 'zod';
 export type BitcoinNetwork = 'regtest' | 'testnet';
 
 export interface ServerConfig {
-  solanaRpcUrl: string;
-  solanaPrivateKey: string;
   mpcRootKey: string;
-  infuraApiKey: string;
-  programId: string;
-  isDevnet: boolean;
-  signatureDeposit?: string;
-  chainId?: string;
+  evmRpcUrl: string;
   verbose?: boolean;
   bitcoinNetwork: BitcoinNetwork;
   substrateWsUrl?: string;
 }
 
 export const serverConfigSchema = z.object({
-  solanaRpcUrl: z.string().min(1, 'Solana RPC URL is required'),
-  solanaPrivateKey: z.string().min(1, 'Solana private key is required'),
   mpcRootKey: z
     .string()
     .regex(
       /^0x[a-fA-F0-9]{64}$/,
       'MPC root key must be a valid hex private key'
     ),
-  infuraApiKey: z.string().min(1, 'Infura API key is required'),
-  programId: z.string().refine((val) => {
-    try {
-      new PublicKey(val);
-      return true;
-    } catch {
-      return false;
-    }
-  }, 'Must be a valid Solana public key'),
-  isDevnet: z.boolean(),
-  signatureDeposit: z.string().optional(),
-  chainId: z.string().optional(),
+  evmRpcUrl: z.string().min(1, 'EVM RPC URL is required'),
   verbose: z.boolean().optional(),
   bitcoinNetwork: z.enum(['regtest', 'testnet']),
   substrateWsUrl: z.string().optional(),

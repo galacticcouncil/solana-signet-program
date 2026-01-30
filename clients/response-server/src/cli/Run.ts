@@ -4,15 +4,11 @@ import type { ServerConfig } from '../types/index.js';
 
 async function main() {
   const config: ServerConfig = {
-    solanaRpcUrl: envConfig.SOLANA_RPC_URL,
-    solanaPrivateKey: envConfig.SOLANA_PRIVATE_KEY,
     mpcRootKey: envConfig.MPC_ROOT_KEY,
-    infuraApiKey: envConfig.INFURA_API_KEY,
-    programId: envConfig.PROGRAM_ID,
-    isDevnet: envConfig.SOLANA_RPC_URL.includes('devnet'),
-    verbose: envConfig.VERBOSE,
+    evmRpcUrl: envConfig.EVM_RPC_URL,
+    verbose: process.env.VERBOSE === 'true',
     bitcoinNetwork: envConfig.BITCOIN_NETWORK,
-    substrateWsUrl: envConfig.SUBSTRATE_WS_URL
+    substrateWsUrl: process.env.SUBSTRATE_WS_URL,
   };
 
   const server = new ChainSignatureServer(config);

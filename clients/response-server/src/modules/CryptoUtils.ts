@@ -10,12 +10,8 @@ export class CryptoUtils {
     return BigInt(hash);
   }
 
-  static deriveEpsilonWithChainId(
-    requester: string,
-    path: string,
-    chainId: string
-  ): bigint {
-    const derivationPath = `${CONFIG.EPSILON_DERIVATION_PREFIX},${chainId},${requester},${path}`;
+  static deriveEpsilonWithChainId(chainId: string): bigint {
+    const derivationPath = `${CONFIG.EPSILON_DERIVATION_PREFIX},${chainId}`;
     const hash = ethers.keccak256(ethers.toUtf8Bytes(derivationPath));
     return BigInt(hash);
   }
@@ -33,12 +29,10 @@ export class CryptoUtils {
   }
 
   static async deriveSigningKeyWithChainId(
-    path: string,
-    predecessor: string,
     basePrivateKey: string,
     chainId: string
   ): Promise<string> {
-    const epsilon = this.deriveEpsilonWithChainId(predecessor, path, chainId);
+    const epsilon = this.deriveEpsilonWithChainId(chainId);
     const privateKeyBigInt = BigInt(basePrivateKey);
     const derivedPrivateKey =
       (privateKeyBigInt + epsilon) % BigInt(CONFIG.SECP256K1_N);
