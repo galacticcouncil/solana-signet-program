@@ -267,13 +267,25 @@ export class SubstrateMonitor {
   }) {
     if (!this.api) throw new Error('Not connected to Substrate');
 
-    // Subscribe to all events
-    this.api.query.system.events((events: Vec<EventRecord>) => {
-      events.forEach(async (record: EventRecord) => {
-        const { event } = record;
+    // Subscribe to new block headers and query events per block.
+    // Using subscribeNewHeads + events.at() instead of api.query.system.events()
+    // because the direct subscription throws if ANY event in the block can't be decoded
+    // (e.g. events from unknown pallets), crashing the entire process.
+    this.api.rpc.chain.subscribeNewHeads(async (header) => {
+      let events: Vec<EventRecord>;
+      try {
+        events = await this.api!.query.system.events.at(header.hash);
+      } catch (error) {
+        // Block contains events from pallets we can't decode — skip this block
+        return;
+      }
 
-        // Check if this is a Signet pallet event
-        if (event.section === 'signet') {
+      for (const record of events) {
+        try {
+          const { event } = record;
+
+          if (event.section !== 'signet') continue;
+
           console.log(`\n📨 Substrate Event: ${event.section}.${event.method}`);
 
           switch (event.method) {
@@ -379,8 +391,10 @@ export class SubstrateMonitor {
               }
               break;
           }
+        } catch (error) {
+          // Skip individual events that fail to decode
         }
-      });
+      }
     });
   }
 
